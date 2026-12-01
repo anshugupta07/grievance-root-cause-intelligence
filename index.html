@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="light dark" />
+    <meta
+      name="description"
+      content="Finds repeat grievance patterns, likely service-delivery root causes and preventive actions for officer review."
+    />
+    <title>Grievance Root-Cause Intelligence</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Ctext y='8.5' font-size='9'%3E🧭%3C/text%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="css/styles.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to main content</a>
+    <header class="top">
+      <div class="wrap bar">
+        <span class="brand"
+          ><span class="logo" aria-hidden="true">◎</span>CM Helpline 181 · Root-Cause Intelligence</span
+        >
+        <nav aria-label="Sections">
+          <ul>
+            <li><a href="#snapshot">Snapshot</a></li>
+            <li><a href="#hotspots">Hotspots</a></li>
+            <li><a href="#submit-complaint">Add complaint</a></li>
+            <li><a href="#clusters-h">Review</a></li>
+            <li><a href="#guardrails">Guardrails</a></li>
+          </ul>
+        </nav>
+        <button class="btn" id="theme" type="button" aria-pressed="false">Dark theme</button>
+      </div>
+    </header>
+    <noscript><p class="wrap">This tool needs JavaScript to analyse complaints.</p></noscript>
+    <div class="band">
+      <div class="wrap hero">
+        <div>
+          <h1>Fewer repeat complaints, not faster tickets.</h1>
+          <p>
+            This layer reads de-identified grievances in Hindi and English, links repeats to a likely service failure,
+            and suggests a preventive action for an officer to review.
+          </p>
+          <p class="mut">Pilot scope shown: Public Health Engineering, drinking water, 5 districts, 12 weeks.</p>
+          <ul class="badges" aria-label="Safeguards">
+            <li>Shadow mode</li>
+            <li>No automated action</li>
+            <li>Phone, ID and email redacted</li>
+            <li>AI analysis only</li>
+          </ul>
+        </div>
+        <form class="panel" id="try" aria-labelledby="try-h">
+          <h2 id="try-h">Check one complaint</h2>
+          <label for="txt">Complaint text (Hindi or English)</label>
+          <textarea id="txt" lang="hi" maxlength="600" aria-describedby="count">
+हैंडपंप खराब है, कई बार शिकायत की, फिर भी ठीक नहीं हुआ। संपर्क 9876543210</textarea>
+          <div class="count mut" id="count"></div>
+          <div class="out" id="try-out" role="status" aria-live="polite"></div>
+        </form>
+      </div>
+    </div>
+    <main id="main" class="wrap">
+      <section id="submit-complaint" aria-labelledby="submit-h">
+        <h2 id="submit-h">Add a complaint for AI analysis</h2>
+        <p class="mut">
+          The text is redacted in your browser and again on the server before it is sent to OpenAI. This demo does not
+          save submissions. Avoid names, addresses, or other sensitive details; an officer must review the suggestions.
+        </p>
+        <form class="panel" id="complaint-form">
+          <label for="complaint-text">Complaint text (Hindi or English)</label>
+          <textarea
+            id="complaint-text"
+            lang="hi"
+            maxlength="600"
+            required
+            aria-describedby="complaint-count complaint-help"
+          ></textarea>
+          <div class="count mut" id="complaint-count">0 of 600 characters</div>
+          <p class="mut" id="complaint-help">
+            Do not include names, phone numbers, IDs, email addresses, or exact addresses.
+          </p>
+          <div class="row">
+            <button class="btn" id="complaint-submit" type="submit">Analyze complaint</button>
+            <p class="toast" id="complaint-status" role="status" aria-live="polite"></p>
+          </div>
+          <div class="out" id="complaint-result" aria-live="polite"></div>
+        </form>
+      </section>
+      <section id="snapshot" aria-labelledby="k-h">
+        <h2 id="k-h">Pilot snapshot <span class="mut" id="scope"></span></h2>
+        <dl class="kpis" id="kpis"></dl>
+      </section>
+      <section id="hotspots" aria-labelledby="m-h">
+        <h2 id="m-h">Where complaints repeat</h2>
+        <p class="mut">
+          Pick a district to filter everything below. Tiles show repeat complaints as a number; darker means more.
+        </p>
+        <ul class="tiles" id="tiles"></ul>
+        <div id="chip"></div>
+        <div class="panel"><div id="chart"></div></div>
+        <div id="alerts"></div>
+      </section>
+      <section aria-labelledby="clusters-h">
+        <h2 id="clusters-h">Root-cause clusters for officer review</h2>
+        <p class="mut">
+          Each cluster shows its evidence. Accept or reject the hypothesis, then track the preventive action to closure.
+        </p>
+        <div class="row">
+          <div class="seg" id="filters" role="group" aria-label="Show clusters"></div>
+          <button class="btn" id="export" type="button">Export review log (CSV)</button>
+        </div>
+        <p class="toast" id="toast" role="status"></p>
+        <div id="clusters"></div>
+      </section>
+      <section id="guardrails" aria-labelledby="g-h">
+        <h2 id="g-h">Guardrails</h2>
+        <ul class="guard">
+          <li>
+            <b>Redaction first.</b> Phone, ID and email details are removed before any analysis, including Devanagari
+            digits.
+          </li>
+          <li><b>Coarse location.</b> Zone level only; no addresses.</li>
+          <li>
+            <b>Humans decide.</b> Outputs are suggestions; no automated adverse action against complainants or officers.
+          </li>
+          <li><b>Auditable.</b> Every cluster links to the complaints behind it and exports a review log.</li>
+          <li>
+            <b>Sample data.</b> Figures are generated and are not baselines. Request real baselines from the department.
+          </li>
+        </ul>
+      </section>
+    </main>
+    <footer>
+      <div class="wrap">Built for the Grievance Root-Cause Intelligence and Repeat-Complaint Prevention challenge.</div>
+    </footer>
+    <script src="js/nlp.js"></script>
+    <script src="js/app.js"></script>
+  </body>
+</html>

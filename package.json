@@ -1,0 +1,17 @@
+{
+  "name": "grievance-root-cause-intelligence",
+  "version": "1.2.0",
+  "description": "Root-cause analytics for repeat grievances (CM Helpline 181 pilot, shadow mode)",
+  "private": true,
+  "scripts": {
+    "start": "node tools/server.js",
+    "test": "node --test tests/nlp.test.js tests/server.test.js",
+    "lint": "eslint .",
+    "format": "prettier --check .",
+    "build": "node tools/build.js"
+  },
+  "devDependencies": {
+    "eslint": "^9.0.0",
+    "prettier": "^3.0.0"
+  }
+}

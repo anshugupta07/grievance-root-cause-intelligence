@@ -1,0 +1,371 @@
+"use strict";
+/**
+ * @file Pure grievance analytics. No DOM access, so it runs in browsers (as `GRIE`) and in Node.
+ * @typedef {{service: string, hits: string[]}} Prediction
+ * @typedef {{id: string, week: number, district: string, zone: string, truth: string, text: string,
+ *   reopened: boolean, days: number, tok?: string[], pred?: Prediction, repeat?: boolean}} Complaint
+ * @typedef {{key: string, district: string, zone: string, service: string, list: Complaint[], series: number[],
+ *   reopened: number, repeats: number, overSla: number, alert: boolean, score: number}} Cluster
+ */
+(function (root) {
+  /** Every tunable number lives here so reviewers can audit thresholds in one place. */
+  const CONFIG = Object.freeze({
+    weeks: 12,
+    districts: Object.freeze(["Bhopal", "Indore", "Jabalpur", "Gwalior", "Sagar"]),
+    zones: Object.freeze(["Zone A", "Zone B", "Zone C"]),
+    nearDuplicate: 0.5, // Jaccard similarity at which two complaints count as repeats
+    minClusterSize: 6,
+    minReopenShare: 0.3,
+    maxClusters: 6,
+    spikeSigma: 2,
+    spikeMinCount: 5,
+    spikeBonus: 20,
+    reopenWeight: 2,
+    seed: 181,
+    maxTextLength: 600,
+    highScore: 100,
+    mediumScore: 60,
+  });
+
+  const STOP = new Set(["is", "the", "in", "of", "a", "to", "और", "है", "में", "का", "की", "से"]);
+  const REDACTION_RULES = Object.freeze([
+    [/\b[\w.+-]+@[\w-]+\.[\w.]+\b/g, "[EMAIL]"],
+    [/\b[A-Z]{5}\d{4}[A-Z]\b/gi, "[ID]"], // PAN-style tax ID
+    [/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/g, "[ID]"], // Aadhaar-style ID
+    [/(?:\+91[\s-]?)?\b[6-9]\d{9}\b/g, "[PHONE]"],
+  ]);
+  const DEVANAGARI_DIGITS = "०१२३४५६७८९";
+
+  /**
+   * Service taxonomy. `sla` is an illustrative service standard in days (replace with the department's rules).
+   */
+  const TAX = Object.freeze({
+    handpump: {
+      label: "Handpump repair",
+      sla: 7,
+      kw: ["handpump", "hand pump", "हैंडपंप"],
+      cause: "Repairs are closed without a spare-part or site check, so the same pump fails again.",
+      act: "Audit repair closures for this zone and check spare-part stock at the nearest depot.",
+    },
+    leak: {
+      label: "Pipeline leakage",
+      sla: 3,
+      kw: ["leak", "pipeline", "लीक", "पाइप"],
+      cause: "Patch repairs on an ageing line; the underlying joint or section is not replaced.",
+      act: "Schedule a section survey and replace the failing joint instead of patching.",
+    },
+    supply: {
+      label: "No or low supply",
+      sla: 2,
+      kw: ["no water", "supply", "tanker", "पानी नहीं", "टैंकर"],
+      cause: "Pumping or valve schedule is not matching demand in this zone.",
+      act: "Review the pump and valve timetable and arrange interim tankers.",
+    },
+    quality: {
+      label: "Water quality",
+      sla: 2,
+      kw: ["dirty", "smell", "muddy", "गंदा", "बदबू"],
+      cause: "Contamination near mains or storage; cleaning and chlorination are overdue.",
+      act: "Test samples, flush the line and confirm tank cleaning dates.",
+    },
+    billing: {
+      label: "Billing and connection",
+      sla: 15,
+      kw: ["bill", "charge", "बिल"],
+      cause: "Meter or bill data mismatch that front-line staff correct case by case.",
+      act: "Run a bulk reconciliation for affected connections and fix the source record.",
+    },
+  });
+
+  /* ---------- small numeric helpers ---------- */
+  /** @param {number[]} xs */
+  const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
+  /** @param {number[]} xs */
+  const stdDev = (xs) => Math.sqrt(mean(xs.map((x) => (x - mean(xs)) ** 2)));
+
+  /**
+   * Seeded pseudo-random generator (mulberry32) so sample data is reproducible.
+   * @param {number} seed
+   * @returns {() => number} function returning floats in [0, 1)
+   */
+  const rng = (seed) => () => {
+    seed |= 0;
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  /* ---------- text processing ---------- */
+  /** Normalise untrusted text: fold look-alikes, map Devanagari digits, drop bidi/control characters, cap length. */
+  const sanitize = (text, maxLength = CONFIG.maxTextLength) =>
+    String(text ?? "")
+      .normalize("NFKC") // folds full-width digits and look-alike forms
+      .replace(/[०-९]/g, (d) => String(DEVANAGARI_DIGITS.indexOf(d)))
+      .replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "") // bidi overrides can disguise text
+      .replace(/(?![\n\t])\p{Cc}/gu, " ") // other control characters
+      .slice(0, maxLength);
+
+  /**
+   * Replace phone numbers, ID numbers and emails with placeholders (after sanitising the input).
+   * @param {unknown} text
+   * @returns {string}
+   */
+  const redact = (text) => REDACTION_RULES.reduce((s, [re, label]) => s.replace(re, label), sanitize(text));
+
+  /**
+   * Keep only well-formed review records for known clusters, so tampered storage cannot inject data.
+   * @param {unknown} raw parsed JSON from storage
+   * @param {string[]} validKeys cluster keys the app produced
+   * @returns {Record<string, {verdict: "accepted"|"rejected"|null, closed: boolean}>}
+   */
+  const sanitizeFeedback = (raw, validKeys) => {
+    const clean = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return clean;
+    for (const key of validKeys) {
+      if (!Object.prototype.hasOwnProperty.call(raw, key)) continue;
+      const { verdict, closed } = raw[key] ?? {};
+      const v = verdict === "accepted" || verdict === "rejected" ? verdict : null;
+      clean[key] = { verdict: v, closed: v === "accepted" && closed === true };
+    }
+    return clean;
+  };
+
+  /** @param {number} score cluster score @returns {"High"|"Medium"|"Watch"} */
+  const priority = (score) => (score >= CONFIG.highScore ? "High" : score >= CONFIG.mediumScore ? "Medium" : "Watch");
+
+  /**
+   * Split Hindi/English text into lowercase word tokens without stop words.
+   * @param {string} text
+   * @returns {string[]}
+   */
+  const tokens = (text) =>
+    (
+      String(text)
+        .toLowerCase()
+        .match(/[\p{L}\p{M}\p{N}]+/gu) || []
+    ).filter((w) => w.length > 1 && !STOP.has(w));
+
+  /**
+   * Jaccard similarity of two token lists (0 when either is empty).
+   * @param {string[]} a
+   * @param {string[]} b
+   */
+  const jaccard = (a, b) => {
+    const A = new Set(a),
+      B = new Set(b);
+    if (!A.size || !B.size) return 0;
+    let shared = 0;
+    A.forEach((x) => {
+      if (B.has(x)) shared++;
+    });
+    return shared / (A.size + B.size - shared);
+  };
+
+  /**
+   * Map a complaint to a service by keyword hits; the hits are returned as the explanation.
+   * @param {string} text
+   * @returns {Prediction}
+   */
+  const classify = (text) => {
+    const low = String(text).toLowerCase();
+    let best = { service: "other", hits: [] };
+    for (const [service, def] of Object.entries(TAX)) {
+      const hits = def.kw.filter((k) => low.includes(k));
+      if (hits.length > best.hits.length) best = { service, hits };
+    }
+    return best;
+  };
+
+  /**
+   * Macro-averaged F1 across the classes present in `truth`.
+   * @param {string[]} truth
+   * @param {string[]} predicted
+   */
+  const macroF1 = (truth, predicted) => {
+    const scores = [...new Set(truth)].map((cls) => {
+      let tp = 0,
+        fp = 0,
+        fn = 0;
+      truth.forEach((t, i) => {
+        if (predicted[i] === cls) t === cls ? tp++ : fp++;
+        else if (t === cls) fn++;
+      });
+      const precision = tp + fp ? tp / (tp + fp) : 0,
+        recall = tp + fn ? tp / (tp + fn) : 0;
+      return precision + recall ? (2 * precision * recall) / (precision + recall) : 0;
+    });
+    return mean(scores);
+  };
+
+  /**
+   * True when the latest value is far above the earlier weeks.
+   * @param {number[]} series weekly counts, oldest first
+   * @param {number} [minCount]
+   */
+  const isSpike = (series, minCount = CONFIG.spikeMinCount) => {
+    if (series.length < 4) return false;
+    const last = series[series.length - 1],
+      prior = series.slice(0, -1);
+    return last >= minCount && last > mean(prior) + CONFIG.spikeSigma * Math.max(stdDev(prior), 1);
+  };
+
+  /* ---------- sample data ---------- */
+  const TEMPLATES = Object.freeze({
+    handpump: [
+      "Handpump not working in {z}, complained earlier, still not repaired",
+      "{z} का हैंडपंप खराब है, फिर भी ठीक नहीं हुआ",
+      "Hand pump broken near school {z}, please repair",
+    ],
+    leak: [
+      "Pipeline leaking on main road {z}, water wasted",
+      "{z} में पाइपलाइन लीक हो रही है, पानी बर्बाद",
+      "Leak in pipe again after repair {z}",
+    ],
+    supply: [
+      "No water in tap for three days {z}",
+      "{z} में तीन दिन से पानी नहीं आ रहा",
+      "Water supply timing not followed {z}, tanker needed",
+    ],
+    quality: ["Dirty smelly water coming in {z}", "{z} में गंदा पानी और बदबू", "Muddy water in tap {z}"],
+    billing: [
+      "Wrong water bill received {z}",
+      "{z} में बिल गलत आया है",
+      "Extra charge on connection bill {z}, but no water supply",
+    ],
+  });
+
+  /**
+   * Generate reproducible, already-redacted sample complaints with three planted hotspots.
+   * @param {number} [seed]
+   * @returns {Complaint[]}
+   */
+  function generate(seed = CONFIG.seed) {
+    const rand = rng(seed),
+      last = CONFIG.weeks - 1,
+      services = Object.keys(TEMPLATES);
+    const pick = (xs) => xs[Math.floor(rand() * xs.length)];
+    /** @type {Complaint[]} */
+    const out = [];
+    const add = (week, district, zone, truth, reopenP, slow = 1) => {
+      const phone = rand() < 0.4 ? " संपर्क 9" + String(Math.floor(rand() * 1e9)).padStart(9, "0") : "";
+      const raw = pick(TEMPLATES[truth]).replace("{z}", zone) + phone;
+      const days = Math.max(1, Math.round(TAX[truth].sla * (0.4 + rand() * 0.9) * slow));
+      out.push({
+        id: "G" + String(out.length + 1).padStart(4, "0"),
+        week,
+        district,
+        zone,
+        truth,
+        text: redact(raw),
+        reopened: rand() < reopenP,
+        days,
+      });
+    };
+    for (let w = 0; w < CONFIG.weeks; w++) {
+      for (let i = 0; i < 24; i++) add(w, pick(CONFIG.districts), pick(CONFIG.zones), pick(services), 0.1);
+      for (let i = 0; i < (w === last ? 14 : 4); i++) add(w, "Sagar", "Zone B", "handpump", 0.5, 1.6);
+      for (let i = 0; i < 4; i++) add(w, "Indore", "Zone A", "leak", 0.6, 1.5);
+      for (let i = 0; i < (w === last ? 12 : 2); i++) add(w, "Gwalior", "Zone C", "supply", 0.2, 1.4);
+    }
+    return out;
+  }
+
+  /* ---------- clustering ---------- */
+  /** Annotate complaints and group them by district, zone and predicted service. */
+  const groupComplaints = (cases) => {
+    const groups = new Map();
+    for (const c of cases) {
+      c.pred = classify(c.text);
+      c.tok = tokens(c.text);
+      const key = [c.district, c.zone, c.pred.service].join("|");
+      groups.set(key, [...(groups.get(key) || []), c]);
+    }
+    return groups;
+  };
+
+  /** Flag each complaint that closely matches an earlier one in the same group. */
+  const flagRepeats = (list) =>
+    list.forEach((c, i) => {
+      c.repeat = list.slice(0, i).some((p) => jaccard(p.tok, c.tok) >= CONFIG.nearDuplicate);
+    });
+
+  const weeklySeries = (list) => {
+    const series = Array(CONFIG.weeks).fill(0);
+    list.forEach((c) => series[c.week]++);
+    return series;
+  };
+
+  /** @returns {Cluster} */
+  const buildCluster = (key, list) => {
+    const [district, zone, service] = key.split("|");
+    const series = weeklySeries(list),
+      alert = isSpike(series);
+    const reopened = list.filter((c) => c.reopened).length;
+    const sla = TAX[service]?.sla ?? Infinity;
+    return {
+      key,
+      district,
+      zone,
+      service,
+      list,
+      series,
+      reopened,
+      alert,
+      repeats: list.filter((c) => c.repeat).length,
+      overSla: list.filter((c) => c.days > sla).length,
+      score: list.length + CONFIG.reopenWeight * reopened + (alert ? CONFIG.spikeBonus : 0),
+    };
+  };
+
+  /**
+   * Find clusters that deserve officer review, highest priority first.
+   * @param {Complaint[]} cases mutated: adds `pred`, `tok` and `repeat`
+   * @returns {Cluster[]}
+   */
+  function analyse(cases) {
+    const clusters = [];
+    groupComplaints(cases).forEach((list, key) => {
+      flagRepeats(list);
+      const c = buildCluster(key, list);
+      const reopenShare = c.reopened / list.length;
+      if (list.length >= CONFIG.minClusterSize && (reopenShare >= CONFIG.minReopenShare || c.alert)) clusters.push(c);
+    });
+    return clusters.sort((a, b) => b.score - a.score).slice(0, CONFIG.maxClusters);
+  }
+
+  /* ---------- CSV export ---------- */
+  /** Quote a CSV cell and neutralise spreadsheet formulas. @param {unknown} value */
+  const csvCell = (value) => {
+    let s = String(value ?? "");
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  /** @param {Record<string, unknown>[]} rows */
+  const toCsv = (rows) => {
+    if (!rows.length) return "";
+    const cols = Object.keys(rows[0]);
+    return [cols.map(csvCell).join(","), ...rows.map((r) => cols.map((c) => csvCell(r[c])).join(","))].join("\r\n");
+  };
+
+  const api = {
+    CONFIG,
+    TAX,
+    rng,
+    redact,
+    sanitize,
+    sanitizeFeedback,
+    priority,
+    tokens,
+    jaccard,
+    classify,
+    macroF1,
+    isSpike,
+    generate,
+    analyse,
+    csvCell,
+    toCsv,
+  };
+  if (typeof module === "object" && module.exports) module.exports = api;
+  else root.GRIE = api;
+})(globalThis);
