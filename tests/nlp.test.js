@@ -152,3 +152,40 @@ test("priority bands", () => {
   assert.equal(G.priority(G.CONFIG.mediumScore), "Medium");
   assert.equal(G.priority(1), "Watch");
 });
+
+test("setSimilarity matches jaccard and handles empty and unequal sets", () => {
+  const a = ["pump", "broken", "school"];
+  const b = ["pump", "broken", "road", "again"];
+  assert.equal(G.setSimilarity(new Set(a), new Set(b)), G.jaccard(a, b));
+  assert.equal(G.setSimilarity(new Set(), new Set(a)), 0);
+  assert.equal(G.setSimilarity(new Set(a), new Set(a)), 1);
+  assert.equal(G.setSimilarity(new Set(b), new Set(a)), G.setSimilarity(new Set(a), new Set(b)));
+});
+
+test("detectLanguage uses the Devanagari script", () => {
+  assert.equal(G.detectLanguage("हैंडपंप खराब"), "hi");
+  assert.equal(G.detectLanguage("handpump broken"), "en");
+  assert.equal(G.detectLanguage("mixed हैंडपंप text"), "hi");
+});
+
+test("repeat flags are unchanged by size pruning (matches brute-force Jaccard)", () => {
+  const cases = G.generate();
+  G.analyse(cases);
+  const groups = new Map();
+  for (const c of cases) {
+    const key = [c.district, c.zone, c.pred.service].join("|");
+    groups.set(key, [...(groups.get(key) ?? []), c]);
+  }
+  for (const list of groups.values()) {
+    list.forEach((c, i) => {
+      const expected = list.slice(0, i).some((p) => G.jaccard(p.tok, c.tok) >= G.CONFIG.nearDuplicate);
+      assert.equal(c.repeat, expected, c.id);
+    });
+  }
+});
+
+test("spike detection is stable for flat and rising series", () => {
+  assert.equal(G.isSpike([4, 4, 4, 4, 4]), false);
+  assert.equal(G.isSpike([2, 3, 2, 3, 14]), true);
+  assert.equal(G.isSpike([1, 2, 3]), false);
+});

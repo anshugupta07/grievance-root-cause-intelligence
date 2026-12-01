@@ -5,7 +5,7 @@
  * @typedef {{service: string, summary: string, language: "hi"|"en", likely_cause: string,
  *   suggested_action: string, urgency: "low"|"medium"|"high"}} ComplaintAnalysis
  * @typedef {{id: string, week: number, district: string, zone: string, truth: string, text: string,
- *   reopened: boolean, days: number, tok?: string[], pred?: Prediction, repeat?: boolean}} Complaint
+ *   reopened: boolean, days: number, tok?: string[], tokSet?: Set<string>, pred?: Prediction, repeat?: boolean}} Complaint
  * @typedef {{key: string, district: string, zone: string, service: string, list: Complaint[], series: number[],
  *   reopened: number, repeats: number, overSla: number, alert: boolean, score: number}} Cluster
  */
@@ -30,6 +30,7 @@
   });
 
   const STOP = new Set(["is", "the", "in", "of", "a", "to", "और", "है", "में", "का", "की", "से"]);
+  /** @type {ReadonlyArray<readonly [RegExp, string]>} */
   const REDACTION_RULES = Object.freeze([
     [/\b[\w.+-]+@[\w-]+\.[\w.]+\b/g, "[EMAIL]"],
     [/\b[A-Z]{5}\d{4}[A-Z]\b/gi, "[ID]"], // PAN-style tax ID
@@ -100,7 +101,10 @@
   /** @param {number[]} xs */
   const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
   /** @param {number[]} xs */
-  const stdDev = (xs) => Math.sqrt(mean(xs.map((x) => (x - mean(xs)) ** 2)));
+  const stdDev = (xs) => {
+    const m = mean(xs);
+    return Math.sqrt(mean(xs.map((x) => (x - m) ** 2)));
+  };
 
   /**
    * Seeded pseudo-random generator (mulberry32) so sample data is reproducible.
@@ -166,20 +170,27 @@
     ).filter((w) => w.length > 1 && !STOP.has(w));
 
   /**
+   * Jaccard similarity of two token sets (0 when either is empty). Iterates the smaller set.
+   * @param {Set<string>} A
+   * @param {Set<string>} B
+   */
+  const setSimilarity = (A, B) => {
+    if (!A.size || !B.size) return 0;
+    const [small, large] = A.size <= B.size ? [A, B] : [B, A];
+    let shared = 0;
+    for (const x of small) if (large.has(x)) shared++;
+    return shared / (A.size + B.size - shared);
+  };
+
+  /**
    * Jaccard similarity of two token lists (0 when either is empty).
    * @param {string[]} a
    * @param {string[]} b
    */
-  const jaccard = (a, b) => {
-    const A = new Set(a),
-      B = new Set(b);
-    if (!A.size || !B.size) return 0;
-    let shared = 0;
-    A.forEach((x) => {
-      if (B.has(x)) shared++;
-    });
-    return shared / (A.size + B.size - shared);
-  };
+  const jaccard = (a, b) => setSimilarity(new Set(a), new Set(b));
+
+  /** @param {string} text @returns {"hi"|"en"} script-based language guess */
+  const detectLanguage = (text) => (/[\u0900-\u097F]/.test(text) ? "hi" : "en");
 
   /**
    * Map a complaint to a service by keyword hits; the hits are returned as the explanation.
@@ -208,7 +219,7 @@
     if (!text) throw new TypeError("Complaint text is required.");
     const service = classify(text).service;
     const details = TAX[service];
-    const language = /[\u0900-\u097F]/.test(text) ? "hi" : "en";
+    const language = detectLanguage(text);
     const hindi = language === "hi";
     const likelyCause = details
       ? hindi
@@ -335,6 +346,7 @@
     for (const c of cases) {
       c.pred = classify(c.text);
       c.tok = tokens(c.text);
+      c.tokSet = new Set(c.tok);
       const key = [c.district, c.zone, c.pred.service].join("|");
       const group = groups.get(key);
       if (group) group.push(c);
@@ -345,18 +357,15 @@
 
   /** Flag each complaint that closely matches an earlier one in the same group. */
   const flagRepeats = (list) => {
-    const priorTokenSets = [];
+    const prior = [];
     for (const complaint of list) {
-      const currentTokens = new Set(complaint.tok);
-      complaint.repeat = priorTokenSets.some((priorTokens) => {
-        let shared = 0;
-        for (const token of currentTokens) {
-          if (priorTokens.has(token)) shared++;
-        }
-        const union = priorTokens.size + currentTokens.size - shared;
-        return union > 0 && shared / union >= CONFIG.nearDuplicate;
+      const current = complaint.tokSet ?? new Set(complaint.tok);
+      // Jaccard can never exceed min/max set size, so skip pairs that cannot reach the threshold.
+      complaint.repeat = prior.some((earlier) => {
+        const ratio = Math.min(earlier.size, current.size) / Math.max(earlier.size, current.size);
+        return ratio >= CONFIG.nearDuplicate && setSimilarity(earlier, current) >= CONFIG.nearDuplicate;
       });
-      priorTokenSets.push(currentTokens);
+      prior.push(current);
     }
   };
 
@@ -428,6 +437,8 @@
     priority,
     tokens,
     jaccard,
+    setSimilarity,
+    detectLanguage,
     classify,
     analyseComplaint,
     macroF1,
@@ -438,5 +449,5 @@
     toCsv,
   };
   if (typeof module === "object" && module.exports) module.exports = api;
-  else root.GRIE = api;
+  else /** @type {any} */ (root).GRIE = api;
 })(globalThis);

@@ -5,6 +5,7 @@ const browser = {
   URL: "readonly",
   Blob: "readonly",
   setTimeout: "readonly",
+  clearTimeout: "readonly",
   globalThis: "readonly",
   GRIE: "readonly",
 };

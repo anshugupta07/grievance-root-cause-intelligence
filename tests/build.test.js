@@ -28,3 +28,13 @@ test("portable build embeds assets with matching CSP hashes", () => {
     fs.rmSync(outputDir, { recursive: true, force: true });
   }
 });
+
+test("build fails loudly when the page has no inlineable assets or CSP", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "grievance-bad-build-"));
+  try {
+    fs.writeFileSync(path.join(root, "index.html"), "<html><body>no assets</body></html>");
+    assert.throws(() => build({ root, outputDir: path.join(root, "dist") }), /Could not inline/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

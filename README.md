@@ -6,7 +6,8 @@ Analytics layer for CM Helpline 181 that finds repeat grievance patterns, sugges
 
 - Run `npm start` and visit http://localhost:8080. The server requires Node 18+; complaint analysis works offline and needs no API key.
 - Tests: `npm test` (Node 18+, no additional runtime dependencies). Tests run separately from the website UI.
-- Quality gates: `npm install`, then `npm run lint` and `npm run format`. `npm run build` writes one portable file to `dist/` with SHA-256 CSP hashes instead of `unsafe-inline`.
+- Quality gates: `npm install`, then `npm run verify` (lint, format, JSDoc type-check, tests, build). `npm run test:coverage` prints coverage. CI runs the same gates on Node 18/20/22 (`.github/workflows/ci.yml`).
+- Quality gates detail: `npm run lint` and `npm run format`. `npm run build` writes one portable file to `dist/` with SHA-256 CSP hashes instead of `unsafe-inline`.
 
 ## GitHub Pages
 
@@ -16,7 +17,7 @@ Publish the repository root from **Settings → Pages**. The app and Hindi/Engli
 
 - `js/nlp.js`: pure logic (redaction, Hindi/English complaint analysis and tokenising, taxonomy, near-duplicates, spike alerts, clustering, service-standard breaches, F1, CSV). No DOM access. Every threshold is in the frozen `CONFIG` object and every function has JSDoc types.
 - `js/app.js`: rendering and officer feedback, split into small renderers. Uses text nodes only, never `innerHTML`.
-- `tools/server.js`: optional local static server and analysis endpoint. The endpoint shares the browser's built-in classifier and does not contact third parties or persist complaints.
+- `tools/server.js`: optional local static server (in-memory cache, ETag/304) and analysis endpoint. The endpoint shares the browser's built-in classifier and does not contact third parties or persist complaints.
 - `tools/build.js`: bundles the page into a single file.
 - `eslint.config.js`, `.prettierrc`, `.editorconfig`: lint and format rules (complexity and function-length limits included).
 - `css/styles.css`: theme tokens (light/dark), responsive layout, reduced-motion support.

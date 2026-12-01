@@ -145,3 +145,62 @@ test("analysis endpoint rejects empty and oversized complaints", async () => {
     assert.equal(oversizedBody.status, 413);
   });
 });
+
+test("static files carry an ETag and revalidate with 304; HEAD has no body; missing files 404", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "grievance-etag-"));
+  try {
+    fs.writeFileSync(path.join(directory, "index.html"), "<p>cached page</p>");
+    await withServer({ root: directory }, async (base) => {
+      const first = await fetch(base);
+      assert.equal(first.status, 200);
+      const etag = first.headers.get("etag");
+      assert.match(etag, /^"[\w-]{27}"$/);
+      assert.equal(first.headers.get("cache-control"), "no-cache");
+      assert.equal(await first.text(), "<p>cached page</p>");
+
+      const second = await fetch(base, { headers: { "If-None-Match": etag } });
+      assert.equal(second.status, 304);
+
+      const head = await fetch(base, { method: "HEAD" });
+      assert.equal(head.status, 200);
+      assert.equal(await head.text(), "");
+
+      assert.equal((await fetch(`${base}/missing.js`)).status, 404);
+      assert.equal((await fetch(`${base}/`, { method: "POST" })).status, 405);
+    });
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("changed files are re-read after their mtime changes", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "grievance-mtime-"));
+  const file = path.join(directory, "index.html");
+  try {
+    fs.writeFileSync(file, "one");
+    await withServer({ root: directory }, async (base) => {
+      assert.equal(await (await fetch(base)).text(), "one");
+      fs.writeFileSync(file, "two");
+      const future = new Date(Date.now() + 5000);
+      fs.utimesSync(file, future, future);
+      assert.equal(await (await fetch(base)).text(), "two");
+    });
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("static server rejects malformed escapes and does not serve directories", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "grievance-bad-path-"));
+  try {
+    fs.mkdirSync(path.join(directory, "folder"));
+    fs.writeFileSync(path.join(directory, "index.html"), "ok");
+    await withServer({ root: directory }, async (base) => {
+      assert.equal((await fetch(`${base}/%E0%A4%A`)).status, 400);
+      assert.equal((await fetch(`${base}/folder`)).status, 404);
+      assert.equal((await fetch(`${base}/api/complaints/analyze`, { method: "PUT" })).status, 405);
+    });
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

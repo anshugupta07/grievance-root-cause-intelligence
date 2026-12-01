@@ -1,4 +1,5 @@
 "use strict";
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
@@ -72,9 +73,52 @@ function addSecurityHeaders(res) {
   res.setHeader("Cache-Control", "no-store");
 }
 
+/**
+ * Serve a static file with a strong ETag. Content is cached in memory and revalidated by mtime,
+ * so repeat requests cost one stat() instead of a full read, and unchanged files return 304.
+ */
+function serveStatic(req, res, filePath, cache) {
+  fs.stat(filePath, (statError, stats) => {
+    if (statError || !stats.isFile()) {
+      res.writeHead(statError && statError.code !== "ENOENT" ? 500 : 404);
+      return res.end("Not found");
+    }
+    let entry = cache.get(filePath);
+    if (!entry || entry.mtimeMs !== stats.mtimeMs) {
+      fs.readFile(filePath, (readError, content) => {
+        if (readError) {
+          res.writeHead(readError.code === "ENOENT" ? 404 : 500);
+          return res.end("Not found");
+        }
+        const etag = `"${crypto.createHash("sha256").update(content).digest("base64url").slice(0, 27)}"`;
+        entry = { mtimeMs: stats.mtimeMs, content, etag };
+        cache.set(filePath, entry);
+        sendStatic(req, res, filePath, entry);
+      });
+      return undefined;
+    }
+    return sendStatic(req, res, filePath, entry);
+  });
+}
+
+function sendStatic(req, res, filePath, { content, etag }) {
+  res.setHeader("ETag", etag);
+  res.setHeader("Cache-Control", "no-cache");
+  if (req.headers["if-none-match"] === etag) {
+    res.writeHead(304);
+    return res.end();
+  }
+  res.writeHead(200, {
+    "Content-Type": CONTENT_TYPES[path.extname(filePath)] || "application/octet-stream",
+    "Content-Length": content.length,
+  });
+  return res.end(req.method === "HEAD" ? undefined : content);
+}
+
 function createServer({ root = ROOT, rateLimitMax = 5 } = {}) {
   const serverRoot = path.resolve(root);
   const requestsByIp = new Map();
+  const fileCache = new Map();
   const server = http.createServer(async (req, res) => {
     addSecurityHeaders(res);
     let pathname;
@@ -146,16 +190,7 @@ function createServer({ root = ROOT, rateLimitMax = 5 } = {}) {
     if (relativePath === ".." || relativePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativePath)) {
       return sendJson(res, 403, { error: "Forbidden." });
     }
-    fs.readFile(filePath, (error, content) => {
-      if (error) {
-        res.writeHead(error.code === "ENOENT" ? 404 : 500);
-        return res.end("Not found");
-      }
-      res.writeHead(200, {
-        "Content-Type": CONTENT_TYPES[path.extname(filePath)] || "application/octet-stream",
-      });
-      res.end(req.method === "HEAD" ? undefined : content);
-    });
+    serveStatic(req, res, filePath, fileCache);
   });
   server.requestTimeout = REQUEST_TIMEOUT_MS;
   server.headersTimeout = HEADERS_TIMEOUT_MS;

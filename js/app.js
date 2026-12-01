@@ -1,4 +1,5 @@
 "use strict";
+/* global GRIE */
 /**
  * @file UI layer. All untrusted text is inserted as text nodes or textContent, never innerHTML.
  */
@@ -8,7 +9,8 @@
     TAX,
     redact,
     tokens,
-    jaccard,
+    setSimilarity,
+    detectLanguage,
     classify,
     macroF1,
     isSpike,
@@ -46,7 +48,8 @@
   const h = (tag, attrs = {}, ...kids) => {
     const el = document.createElement(tag);
     for (const [name, value] of Object.entries(attrs)) {
-      if (name.startsWith("on") && typeof value === "function") el.addEventListener(name.slice(2), value);
+      if (name.startsWith("on") && typeof value === "function")
+        el.addEventListener(name.slice(2), /** @type {EventListener} */ (value));
       else if (name === "class") el.className = String(value);
       else if (value !== false && value != null) el.setAttribute(name, value === true ? "" : String(value));
     }
@@ -64,7 +67,15 @@
 
   const pct = (x) => (Number.isFinite(x) ? `${Math.round(x * 100)}%` : "–");
   const share = (part, whole) => (whole ? part / whole : NaN);
-  const langOf = (text) => (/[\u0900-\u097F]/.test(text) ? "hi" : "en");
+  const langOf = detectLanguage;
+  /** Run `fn` at most once per animation frame / 120 ms so typing never blocks rendering. */
+  const debounce = (fn, wait = 120) => {
+    let timer;
+    return (...args) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => fn(...args), wait);
+    };
+  };
   const sum = (xs) => xs.reduce((a, b) => a + b, 0);
 
   /* ---------- state and persistence ---------- */
@@ -108,8 +119,10 @@
     store.save(state.feedback);
   };
 
-  const visibleCases = () => CASES.filter((c) => !state.district || c.district === state.district);
-  const inDistrict = () => CLUSTERS.filter((c) => !state.district || c.district === state.district);
+  const casesByDistrict = new Map(DISTRICTS.map((d) => [d, CASES.filter((c) => c.district === d)]));
+  const clustersByDistrict = new Map(DISTRICTS.map((d) => [d, CLUSTERS.filter((c) => c.district === d)]));
+  const visibleCases = () => (state.district ? (casesByDistrict.get(state.district) ?? []) : CASES);
+  const inDistrict = () => (state.district ? (clustersByDistrict.get(state.district) ?? []) : CLUSTERS);
   const visibleClusters = () =>
     inDistrict().filter(
       (c) => state.filter === "all" || (state.filter === "reviewed") === Boolean(review(c.key).verdict),
@@ -141,7 +154,7 @@
   }
 
   function renderTiles() {
-    const counts = DISTRICTS.map((d) => CASES.filter((c) => c.district === d && c.repeat).length);
+    const counts = DISTRICTS.map((d) => casesByDistrict.get(d).filter((c) => c.repeat).length);
     const max = Math.max(...counts, 1);
     const tile = (name, count, heat, label) =>
       h(
@@ -311,7 +324,9 @@
       setReview(cluster.key, { verdict: review(cluster.key).verdict === value ? null : value });
     const accept = button("Accept cause", toggle("accepted"));
     const reject = button("Reject cause", toggle("rejected"));
-    const close = button("Mark action closed", () => setReview(cluster.key, { closed: !review(cluster.key).closed }));
+    const close = /** @type {HTMLButtonElement} */ (
+      button("Mark action closed", () => setReview(cluster.key, { closed: !review(cluster.key).closed }))
+    );
     function sync() {
       const r = review(cluster.key);
       status.textContent = r.verdict
@@ -390,11 +405,12 @@
     const redacted = redact(value),
       found = classify(redacted),
       tok = tokens(redacted);
+    const tokSet = new Set(tok);
     let best = { score: 0, id: "" };
-    CASES.forEach((c) => {
-      const score = jaccard(tok, c.tok);
+    for (const c of CASES) {
+      const score = setSimilarity(tokSet, c.tokSet);
       if (score > best.score) best = { score, id: c.id };
-    });
+    }
     $("#count").textContent = `${sanitize(value).length} of ${CONFIG.maxTextLength} characters`;
     $("#try-out").replaceChildren(
       h("p", {}, h("b", {}, "After redaction: "), h("span", { lang: langOf(redacted) }, redacted || "(empty)")),
@@ -528,10 +544,10 @@
   }
 
   /* ---------- boot ---------- */
-  $("#txt").addEventListener("input", renderTry);
+  $("#txt").addEventListener("input", debounce(renderTry));
   $("#theme").addEventListener("click", toggleTheme);
   $("#export").addEventListener("click", exportReviewLog);
-  $("#complaint-text").addEventListener("input", updateComplaintCount);
+  $("#complaint-text").addEventListener("input", debounce(updateComplaintCount, 60));
   $("#complaint-form").addEventListener("submit", submitComplaint);
   renderAll();
   renderTry();
