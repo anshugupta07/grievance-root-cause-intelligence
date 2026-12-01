@@ -333,7 +333,19 @@ textarea {
   padding: 0.7rem;
   cursor: pointer;
   color: var(--ink);
-  background: color-mix(in srgb, var(--pri) calc(var(--h) * 38%), var(--surf));
+  background: var(--surf);
+}
+.tile.heat-1 {
+  background: color-mix(in srgb, var(--pri) 10%, var(--surf));
+}
+.tile.heat-2 {
+  background: color-mix(in srgb, var(--pri) 19%, var(--surf));
+}
+.tile.heat-3 {
+  background: color-mix(in srgb, var(--pri) 29%, var(--surf));
+}
+.tile.heat-4 {
+  background: color-mix(in srgb, var(--pri) 38%, var(--surf));
 }
 .tile[aria-pressed="true"] {
   outline: 3px solid var(--pri);

@@ -61,10 +61,13 @@ test("local analysis flags explicit danger terms and safely handles unknown cate
 });
 
 test("static server does not expose dotfiles such as the local env file", async () => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "grievance-static-"));
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), "grievance-static-"));
+  const directory = path.join(parent, "public");
   try {
+    fs.mkdirSync(directory);
     fs.writeFileSync(path.join(directory, "index.html"), "test page");
     fs.writeFileSync(path.join(directory, ".env"), "private configuration");
+    fs.writeFileSync(path.join(parent, "secret.txt"), "sensitive outside content");
     await withServer({ root: directory }, async (base) => {
       const home = await fetch(base);
       assert.equal(home.status, 200);
@@ -79,12 +82,13 @@ test("static server does not expose dotfiles such as the local env file", async 
       assert.equal(response.status, 404);
       assert.doesNotMatch(await response.text(), /private-key/);
 
-      const traversal = await fetch(`${base}/${encodeURIComponent(["assets", "..", "..", "secret.txt"].join(path.sep))}`);
+      const traversalPath = ["assets", "..", "..", "secret.txt"].join(path.sep);
+      const traversal = await fetch(`${base}/${encodeURIComponent(traversalPath)}`);
       assert.ok([403, 404].includes(traversal.status));
       assert.doesNotMatch(await traversal.text(), /sensitive outside content/);
     });
   } finally {
-    fs.rmSync(directory, { recursive: true, force: true });
+    fs.rmSync(parent, { recursive: true, force: true });
   }
 });
 
@@ -135,5 +139,8 @@ test("analysis endpoint rejects empty and oversized complaints", async () => {
     assert.equal(empty.status, 400);
     const oversized = await post(base, { text: "x".repeat(601) });
     assert.equal(oversized.status, 400);
+
+    const oversizedBody = await post(base, { text: "x".repeat(20_000) });
+    assert.equal(oversizedBody.status, 413);
   });
 });

@@ -120,7 +120,7 @@ function createServer({ root = ROOT, rateLimitMax = 5 } = {}) {
       }
       const now = Date.now();
       const ip = req.socket.remoteAddress || "local";
-      let previous = requestsByIp.get(ip);
+      const previous = requestsByIp.get(ip);
       if (requestsByIp.size >= MAX_TRACKED_CLIENTS && !previous) {
         for (const [key, entry] of requestsByIp) {
           if (now - entry.start >= RATE_LIMIT_WINDOW_MS) requestsByIp.delete(key);
@@ -172,11 +172,7 @@ function createServer({ root = ROOT, rateLimitMax = 5 } = {}) {
       return sendJson(res, 400, { error: "Invalid request path." });
     }
     const relativePath = path.relative(serverRoot, filePath);
-    if (
-      relativePath === ".." ||
-      relativePath.startsWith(`..${path.sep}`) ||
-      path.isAbsolute(relativePath)
-    ) {
+    if (relativePath === ".." || relativePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativePath)) {
       return sendJson(res, 403, { error: "Forbidden." });
     }
     fs.readFile(filePath, (error, content) => {
@@ -202,7 +198,7 @@ function start() {
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error("PORT must be an integer from 0 to 65535.");
   }
-  const host = process.env.HOST || "127.0.0.1";
+  const host = "127.0.0.1";
   createServer().listen(port, host, () => {
     console.log(`Grievance site running at http://${host}:${port}`);
   });

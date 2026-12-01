@@ -6,7 +6,7 @@ Analytics layer for CM Helpline 181 that finds repeat grievance patterns, sugges
 
 - Run `npm start` and visit http://localhost:8080. The server requires Node 18+; complaint analysis works offline and needs no API key.
 - Tests: `npm test` (Node 18+, no additional runtime dependencies). Tests run separately from the website UI.
-- Quality gates: `npm install`, then `npm run lint` and `npm run format`. `npm run build` writes one portable file to `dist/`.
+- Quality gates: `npm install`, then `npm run lint` and `npm run format`. `npm run build` writes one portable file to `dist/` with SHA-256 CSP hashes instead of `unsafe-inline`.
 
 ## Structure
 
@@ -35,7 +35,7 @@ Analytics layer for CM Helpline 181 that finds repeat grievance patterns, sugges
 
 ## Security notes
 
-The browser only calls this site's same-origin endpoint; the local server analyzes redacted complaint text using built-in rules and makes no third-party API requests. The app does not save submitted complaints. Suggestions are keyword-based and require officer review. Serve `_headers` as real HTTP headers in production (adds `frame-ancestors 'none'`, which a meta tag cannot set). This is a local demo, not a public-ready endpoint; see `SECURITY.md`.
+The browser only calls this site's same-origin endpoint; the local server analyzes redacted complaint text using built-in rules and makes no third-party API requests. The app does not save submitted complaints. Suggestions are keyword-based and require officer review. The development server binds only to `127.0.0.1`; it has no authentication and must not be exposed through a proxy or tunnel. Serve `_headers` as real HTTP headers in production (adds `frame-ancestors 'none'`, which a meta tag cannot set). See `SECURITY.md`.
 
 ## Interface
 

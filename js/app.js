@@ -47,7 +47,6 @@
     for (const [name, value] of Object.entries(attrs)) {
       if (name.startsWith("on") && typeof value === "function") el.addEventListener(name.slice(2), value);
       else if (name === "class") el.className = String(value);
-      else if (name === "style") el.style.cssText = String(value);
       else if (value !== false && value != null) el.setAttribute(name, value === true ? "" : String(value));
     }
     el.append(...kids.flat().filter((k) => k != null));
@@ -150,9 +149,8 @@
         h(
           "button",
           {
-            class: "tile",
+            class: `tile heat-${Math.round(heat * 4)}`,
             type: "button",
-            style: `--h:${heat}`,
             "aria-pressed": String(state.district === name),
             onclick: () => {
               state.district = name;

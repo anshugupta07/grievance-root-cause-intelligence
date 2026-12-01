@@ -5,7 +5,7 @@
   "private": true,
   "scripts": {
     "start": "node tools/server.js",
-    "test": "node --test tests/nlp.test.js tests/server.test.js",
+    "test": "node --test tests/nlp.test.js tests/server.test.js tests/build.test.js",
     "lint": "eslint .",
     "format": "prettier --check .",
     "build": "node tools/build.js"
