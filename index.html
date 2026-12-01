@@ -53,7 +53,7 @@
             <li>Shadow mode</li>
             <li>No automated action</li>
             <li>Phone, ID and email redacted</li>
-            <li>AI analysis only</li>
+            <li>Local analysis; no external API</li>
           </ul>
         </div>
         <form class="panel" id="try" aria-labelledby="try-h">
@@ -68,10 +68,11 @@
     </div>
     <main id="main" class="wrap">
       <section id="submit-complaint" aria-labelledby="submit-h">
-        <h2 id="submit-h">Add a complaint for AI analysis</h2>
+        <h2 id="submit-h">Add a complaint for local analysis</h2>
         <p class="mut">
-          The text is redacted in your browser and again on the server before it is sent to OpenAI. This demo does not
-          save submissions. Avoid names, addresses, or other sensitive details; an officer must review the suggestions.
+          The text is redacted in your browser and again on the server, then checked against built-in Hindi and English
+          service keywords. No third-party API is used, and this demo does not save submissions. Avoid names, addresses,
+          or other sensitive details; an officer must review the suggestions.
         </p>
         <form class="panel" id="complaint-form">
           <label for="complaint-text">Complaint text (Hindi or English)</label>

@@ -4,15 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { createServer, loadEnvFile } = require("../tools/server.js");
-
-const analysis = {
-  service: "handpump",
-  summary: "A handpump is reported broken.",
-  likely_cause: "The repair may not have addressed the underlying fault.",
-  suggested_action: "Inspect the pump and verify the repair.",
-  urgency: "medium",
-};
+const { createServer } = require("../tools/server.js");
 
 async function withServer(options, run) {
   const server = createServer(options);
@@ -35,128 +27,113 @@ function post(base, body) {
   });
 }
 
-test("complaint analysis keeps the API key server-side and redacts before calling OpenAI", async () => {
-  let sent;
-  await withServer(
-    {
-      apiKey: "test-server-key",
-      model: "test-model",
-      fetchImpl: async (url, options) => {
-        sent = { url, headers: options.headers, body: JSON.parse(options.body) };
-        return {
-          ok: true,
-          json: async () => ({
-            output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(analysis) }] }],
-          }),
-        };
-      },
-    },
-    async (base) => {
-      const response = await post(base, { text: "हैंडपंप खराब है, संपर्क 9876543210" });
-      assert.equal(response.status, 200);
-      assert.deepEqual(await response.json(), { analysis });
-    },
-  );
-  assert.equal(sent.url, "https://api.openai.com/v1/responses");
-  assert.equal(sent.headers.Authorization, "Bearer test-server-key");
-  assert.equal(sent.body.store, false);
-  assert.match(sent.body.input, /\[PHONE\]/);
-  assert.doesNotMatch(sent.body.input, /9876543210/);
-  assert.equal(sent.body.model, "test-model");
-});
-
-test("analysis uses a structured-output-capable default model", async () => {
-  let model;
-  await withServer(
-    {
-      apiKey: "test-server-key",
-      fetchImpl: async (_url, options) => {
-        model = JSON.parse(options.body).model;
-        return {
-          ok: true,
-          json: async () => ({
-            output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify(analysis) }] }],
-          }),
-        };
-      },
-    },
-    async (base) => {
-      const response = await post(base, { text: "handpump is broken" });
-      assert.equal(response.status, 200);
-    },
-  );
-  assert.equal(model, "gpt-4.1-mini");
-});
-
-test("analysis endpoint reports missing server credentials without calling OpenAI", async () => {
-  let called = false;
-  await withServer({ apiKey: "", fetchImpl: async () => (called = true) }, async (base) => {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const response = await post(base, { text: "handpump is broken" });
-      assert.equal(response.status, 503);
-      assert.match((await response.json()).error, /Set OPENAI_API_KEY/);
-    }
+test("complaint analysis works offline, classifies Hindi and redacts identifiers", async () => {
+  await withServer({}, async (base) => {
+    const response = await post(base, { text: "हैंडपंप खराब है, संपर्क 9876543210" });
+    assert.equal(response.status, 200);
+    const { analysis } = await response.json();
+    assert.equal(analysis.service, "handpump");
+    assert.match(analysis.summary, /\[PHONE\]/);
+    assert.doesNotMatch(analysis.summary, /9876543210/);
+    assert.match(analysis.likely_cause, /संभावित कारण: मरम्मत बंद/);
+    assert.match(analysis.suggested_action, /पुर्ज़ों का स्टॉक/);
+    assert.equal(analysis.urgency, "medium");
   });
-  assert.equal(called, false);
 });
 
-test("local env config loads supported settings without overriding process environment", () => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "grievance-env-"));
-  const filePath = path.join(directory, ".env");
-  try {
-    fs.writeFileSync(
-      filePath,
-      '# local settings\nOPENAI_API_KEY=file-key\nexport OPENAI_MODEL="gpt-4.1-mini" # optional override\n',
-    );
-    const environment = { OPENAI_API_KEY: "process-key" };
-    loadEnvFile(filePath, environment);
-    assert.deepEqual(environment, { OPENAI_API_KEY: "process-key", OPENAI_MODEL: "gpt-4.1-mini" });
-  } finally {
-    fs.rmSync(directory, { recursive: true, force: true });
-  }
+test("local analysis flags explicit danger terms and safely handles unknown categories", async () => {
+  await withServer({}, async (base) => {
+    const urgent = await post(base, { text: "Unsafe water makes residents sick" });
+    assert.equal((await urgent.json()).analysis.urgency, "high");
+
+    const urgentHindi = await post(base, { text: "दूषित पानी से लोग बीमार हैं" });
+    const hindiAnalysis = (await urgentHindi.json()).analysis;
+    assert.equal(hindiAnalysis.service, "quality");
+    assert.equal(hindiAnalysis.urgency, "high");
+    assert.match(hindiAnalysis.likely_cause, /संभावित कारण/);
+
+    const unknown = await post(base, { text: "Please review this unresolved issue" });
+    const { analysis } = await unknown.json();
+    assert.equal(analysis.service, "other");
+    assert.equal(analysis.urgency, "low");
+    assert.match(analysis.likely_cause, /does not match a known service category/);
+  });
 });
 
 test("static server does not expose dotfiles such as the local env file", async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "grievance-static-"));
   try {
-    fs.writeFileSync(path.join(directory, ".env"), "OPENAI_API_KEY=private-key");
+    fs.writeFileSync(path.join(directory, "index.html"), "test page");
+    fs.writeFileSync(path.join(directory, ".env"), "private configuration");
     await withServer({ root: directory }, async (base) => {
+      const home = await fetch(base);
+      assert.equal(home.status, 200);
+      assert.match(home.headers.get("content-security-policy"), /frame-ancestors 'none'/);
+      assert.equal(home.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(home.headers.get("x-frame-options"), "DENY");
+      assert.equal(home.headers.get("cross-origin-opener-policy"), "same-origin");
+      assert.equal(home.headers.get("cross-origin-resource-policy"), "same-origin");
+      assert.match(home.headers.get("permissions-policy"), /camera=\(\)/);
+
       const response = await fetch(`${base}/.env`);
       assert.equal(response.status, 404);
       assert.doesNotMatch(await response.text(), /private-key/);
+
+      const traversal = await fetch(`${base}/${encodeURIComponent(["assets", "..", "..", "secret.txt"].join(path.sep))}`);
+      assert.ok([403, 404].includes(traversal.status));
+      assert.doesNotMatch(await traversal.text(), /sensitive outside content/);
     });
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
 
-test("analysis endpoint rejects empty and oversized complaints before calling OpenAI", async () => {
-  let called = false;
-  await withServer({ apiKey: "test-server-key", fetchImpl: async () => (called = true) }, async (base) => {
+test("server sets bounded HTTP connection timeouts", () => {
+  const server = createServer();
+  assert.equal(server.requestTimeout, 30_000);
+  assert.equal(server.headersTimeout, 10_000);
+  assert.equal(server.keepAliveTimeout, 5_000);
+  assert.equal(server.maxRequestsPerSocket, 100);
+});
+
+test("analysis endpoint rejects unsupported methods, content types and malformed JSON", async () => {
+  await withServer({}, async (base) => {
+    const endpoint = `${base}/api/complaints/analyze`;
+    const method = await fetch(endpoint);
+    assert.equal(method.status, 405);
+    assert.equal(method.headers.get("allow"), "POST");
+
+    const contentType = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: "handpump broken",
+    });
+    assert.equal(contentType.status, 415);
+
+    const malformed = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{",
+    });
+    assert.equal(malformed.status, 400);
+    assert.match((await malformed.json()).error, /valid JSON/);
+  });
+});
+
+test("analysis endpoint rate-limits repeated requests from the same client", async () => {
+  await withServer({ rateLimitMax: 1 }, async (base) => {
+    const first = await post(base, { text: "handpump broken" });
+    assert.equal(first.status, 200);
+    const second = await post(base, { text: "handpump still broken" });
+    assert.equal(second.status, 429);
+  });
+});
+
+test("analysis endpoint rejects empty and oversized complaints", async () => {
+  await withServer({}, async (base) => {
     const empty = await post(base, { text: "   " });
     assert.equal(empty.status, 400);
     const oversized = await post(base, { text: "x".repeat(601) });
     assert.equal(oversized.status, 400);
   });
-  assert.equal(called, false);
-});
-
-test("OpenAI failures are returned without exposing upstream details", async () => {
-  await withServer(
-    {
-      apiKey: "test-server-key",
-      fetchImpl: async () => ({
-        ok: false,
-        status: 401,
-        text: async () => "sensitive provider response",
-      }),
-    },
-    async (base) => {
-      const response = await post(base, { text: "handpump is broken" });
-      const body = await response.text();
-      assert.equal(response.status, 502);
-      assert.match(body, /OpenAI analysis failed/);
-      assert.doesNotMatch(body, /sensitive provider response|test-server-key/);
-    },
-  );
 });

@@ -42,38 +42,53 @@
   const TAX = Object.freeze({
     handpump: {
       label: "Handpump repair",
+      labelHi: "हैंडपंप मरम्मत",
       sla: 7,
       kw: ["handpump", "hand pump", "हैंडपंप"],
       cause: "Repairs are closed without a spare-part or site check, so the same pump fails again.",
+      causeHi: "संभावित कारण: मरम्मत बंद करते समय पुर्ज़ों या स्थल की जांच नहीं हुई, जिससे वही पंप फिर खराब हो सकता है।",
       act: "Audit repair closures for this zone and check spare-part stock at the nearest depot.",
+      actHi: "इस क्षेत्र में मरम्मत बंद करने के मामलों की समीक्षा करें और निकटतम डिपो में पुर्ज़ों का स्टॉक जांचें।",
     },
     leak: {
       label: "Pipeline leakage",
+      labelHi: "पाइपलाइन रिसाव",
       sla: 3,
-      kw: ["leak", "pipeline", "लीक", "पाइप"],
+      kw: ["leak", "pipeline", "लीक", "पाइप", "रिसाव"],
       cause: "Patch repairs on an ageing line; the underlying joint or section is not replaced.",
+      causeHi: "संभावित कारण: पुरानी लाइन पर अस्थायी पैबंद लगाया गया, लेकिन खराब जोड़ या पाइप का हिस्सा नहीं बदला गया।",
       act: "Schedule a section survey and replace the failing joint instead of patching.",
+      actHi: "पाइप के पूरे हिस्से का सर्वेक्षण करें और बार-बार खराब होने वाले जोड़ को बदलें।",
     },
     supply: {
       label: "No or low supply",
+      labelHi: "पानी की कमी या अनियमित आपूर्ति",
       sla: 2,
-      kw: ["no water", "supply", "tanker", "पानी नहीं", "टैंकर"],
+      kw: ["no water", "water shortage", "low supply", "supply", "tanker", "पानी नहीं", "पानी की कमी", "कम पानी", "टैंकर"],
       cause: "Pumping or valve schedule is not matching demand in this zone.",
+      causeHi: "संभावित कारण: पंप या वाल्व का समय इस क्षेत्र की मांग के अनुरूप नहीं है।",
       act: "Review the pump and valve timetable and arrange interim tankers.",
+      actHi: "पंप और वाल्व की समय-सारणी जांचें और जरूरत पूरी होने तक टैंकर से पानी उपलब्ध कराएं।",
     },
     quality: {
       label: "Water quality",
+      labelHi: "पानी की गुणवत्ता",
       sla: 2,
-      kw: ["dirty", "smell", "muddy", "गंदा", "बदबू"],
+      kw: ["dirty", "smell", "muddy", "unsafe water", "contaminated", "गंदा", "बदबू", "मटमैला", "दूषित"],
       cause: "Contamination near mains or storage; cleaning and chlorination are overdue.",
+      causeHi: "संभावित कारण: मुख्य पाइप या भंडारण के पास दूषण हो सकता है; सफाई या क्लोरीनीकरण लंबित हो सकता है।",
       act: "Test samples, flush the line and confirm tank cleaning dates.",
+      actHi: "पानी के नमूनों की जांच करें, पाइपलाइन फ्लश करें और टंकी की सफाई की तारीख की पुष्टि करें।",
     },
     billing: {
       label: "Billing and connection",
+      labelHi: "बिल और कनेक्शन",
       sla: 15,
-      kw: ["bill", "charge", "बिल"],
+      kw: ["bill", "charge", "overcharged", "invoice", "बिल", "अधिक शुल्क", "ज्यादा बिल"],
       cause: "Meter or bill data mismatch that front-line staff correct case by case.",
+      causeHi: "संभावित कारण: मीटर की जानकारी और बिल के आंकड़ों में अंतर हो सकता है, जिसे अभी अलग-अलग मामलों में सुधारा जा रहा है।",
       act: "Run a bulk reconciliation for affected connections and fix the source record.",
+      actHi: "प्रभावित कनेक्शनों के बिलों का एक साथ मिलान करें और मूल रिकॉर्ड में गलती सुधारें।",
     },
   });
 
@@ -169,12 +184,14 @@
    */
   const classify = (text) => {
     const low = String(text).toLowerCase();
-    let best = { service: "other", hits: [] };
+    let best = { service: "other", hits: [], score: 0 };
     for (const [service, def] of Object.entries(TAX)) {
       const hits = def.kw.filter((k) => low.includes(k));
-      if (hits.length > best.hits.length) best = { service, hits };
+      // Billing terms remain decisive when a complaint mentions supply as context.
+      const score = hits.length + (service === "billing" && hits.length ? 2 : 0);
+      if (score > best.score) best = { service, hits, score };
     }
-    return best;
+    return { service: best.service, hits: best.hits };
   };
 
   /**
@@ -279,16 +296,29 @@
       c.pred = classify(c.text);
       c.tok = tokens(c.text);
       const key = [c.district, c.zone, c.pred.service].join("|");
-      groups.set(key, [...(groups.get(key) || []), c]);
+      const group = groups.get(key);
+      if (group) group.push(c);
+      else groups.set(key, [c]);
     }
     return groups;
   };
 
   /** Flag each complaint that closely matches an earlier one in the same group. */
-  const flagRepeats = (list) =>
-    list.forEach((c, i) => {
-      c.repeat = list.slice(0, i).some((p) => jaccard(p.tok, c.tok) >= CONFIG.nearDuplicate);
-    });
+  const flagRepeats = (list) => {
+    const priorTokenSets = [];
+    for (const complaint of list) {
+      const currentTokens = new Set(complaint.tok);
+      complaint.repeat = priorTokenSets.some((priorTokens) => {
+        let shared = 0;
+        for (const token of currentTokens) {
+          if (priorTokens.has(token)) shared++;
+        }
+        const union = priorTokens.size + currentTokens.size - shared;
+        return union > 0 && shared / union >= CONFIG.nearDuplicate;
+      });
+      priorTokenSets.push(currentTokens);
+    }
+  };
 
   const weeklySeries = (list) => {
     const series = Array(CONFIG.weeks).fill(0);

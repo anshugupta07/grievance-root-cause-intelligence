@@ -3,8 +3,22 @@
  * @file UI layer. All untrusted text is inserted as text nodes or textContent, never innerHTML.
  */
 (() => {
-  const { CONFIG, TAX, redact, tokens, jaccard, classify, macroF1, isSpike, generate, analyse } = GRIE;
-  const { toCsv, sanitize, sanitizeFeedback, priority } = GRIE;
+  const {
+    CONFIG,
+    TAX,
+    redact,
+    tokens,
+    jaccard,
+    classify,
+    macroF1,
+    isSpike,
+    generate,
+    analyse,
+    toCsv,
+    sanitize,
+    sanitizeFeedback,
+    priority,
+  } = GRIE;
   const { weeks: WEEKS, districts: DISTRICTS } = CONFIG;
   const STORAGE_KEY = "grie-feedback";
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -115,7 +129,7 @@
         "Beyond service standard",
         pct(share(sum(clusters.map((c) => c.overSla)), sum(clusters.map((c) => c.list.length)))),
       ],
-      ["Classifier macro-F1", F1.toFixed(2)],
+      ["Sample classifier macro-F1", F1.toFixed(2)],
       ["Active spike alerts", clusters.filter((c) => c.alert).length],
       ["Root causes accepted", pct(share(accepted.length, reviewed.length))],
       ["Actions closed", pct(share(accepted.filter((c) => review(c.key).closed).length, accepted.length))],
@@ -178,7 +192,14 @@
   }
 
   function chartTable(series) {
-    const row = (tag, cells) => h("tr", {}, ...cells.map((c) => h(tag, {}, String(c))));
+    const row = (tag, cells) =>
+      h(
+        "tr",
+        {},
+        ...cells.map((cell, index) =>
+          h(tag, tag === "th" ? { scope: "col" } : index === 0 ? { scope: "row" } : {}, String(cell)),
+        ),
+      );
     return h(
       "details",
       { class: "data" },
@@ -190,15 +211,8 @@
           "table",
           {},
           h("caption", { class: "vh" }, "Complaints per week"),
-          h(
-            "thead",
-            {},
-            row(
-              "th",
-              series.map((_, i) => `W${i + 1}`),
-            ),
-          ),
-          h("tbody", {}, row("td", series)),
+          h("thead", {}, row("th", ["Metric", ...series.map((_, i) => `Week ${i + 1}`)])),
+          h("tbody", {}, row("td", ["Complaints", ...series])),
         ),
       ),
     );
@@ -442,18 +456,38 @@
   }
 
   function renderComplaintAnalysis(analysis) {
-    const service = TAX[analysis.service]?.label ?? "Other / unclear";
+    const hindi = langOf(analysis.summary) === "hi";
+    const details = TAX[analysis.service];
+    const labels = hindi
+      ? {
+          service: "सेवा",
+          urgency: "तात्कालिकता (सलाह)",
+          summary: "शिकायत का सार",
+          cause: "संभावित कारण",
+          action: "सुझाई गई रोकथाम कार्रवाई",
+          unknown: "अन्य / स्पष्ट नहीं",
+        }
+      : {
+          service: "Service",
+          urgency: "Urgency (advisory)",
+          summary: "Summary",
+          cause: "Likely cause",
+          action: "Suggested preventive action",
+          unknown: "Other / unclear",
+        };
+    const service = hindi ? (details?.labelHi ?? labels.unknown) : (details?.label ?? labels.unknown);
+    const urgency = hindi ? { high: "उच्च", medium: "मध्यम", low: "कम" }[analysis.urgency] : analysis.urgency;
     $("#complaint-result").replaceChildren(
       h(
         "article",
-        { class: "analysis-result" },
-        h("p", {}, h("b", {}, "Service: "), service),
-        h("p", {}, h("b", {}, "Urgency (advisory): "), analysis.urgency),
-        h("h3", {}, "Summary"),
+        { class: "analysis-result", lang: hindi ? "hi" : "en" },
+        h("p", {}, h("b", {}, `${labels.service}: `), service),
+        h("p", {}, h("b", {}, `${labels.urgency}: `), urgency),
+        h("h3", {}, labels.summary),
         h("p", {}, analysis.summary),
-        h("h3", {}, "Likely cause"),
+        h("h3", {}, labels.cause),
         h("p", {}, analysis.likely_cause),
-        h("h3", {}, "Suggested preventive action"),
+        h("h3", {}, labels.action),
         h("p", {}, analysis.suggested_action),
       ),
     );
@@ -472,7 +506,7 @@
     }
     button.disabled = true;
     $("#complaint-result").replaceChildren();
-    status.textContent = "Sending redacted text for AI analysis…";
+    status.textContent = "Analyzing redacted text with built-in rules…";
     try {
       let response;
       try {
@@ -492,7 +526,10 @@
       }
       if (!response.ok) throw new Error(data.error || "Complaint analysis failed.");
       renderComplaintAnalysis(data.analysis);
-      status.textContent = "Analysis complete. It was not saved; an officer must review these suggestions.";
+      status.textContent =
+        langOf(text) === "hi"
+          ? "स्थानीय शब्द-आधारित विश्लेषण पूरा हुआ। इसे सहेजा नहीं गया है; अधिकारी इन सुझावों की समीक्षा करें।"
+          : "Local keyword-based analysis complete. It was not saved; an officer must review these suggestions.";
     } catch (error) {
       status.textContent = error instanceof Error ? error.message : "Complaint analysis failed.";
     } finally {

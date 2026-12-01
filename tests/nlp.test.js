@@ -17,6 +17,9 @@ test("tokenises Devanagari and drops stop words", () => {
 test("classifies English, Hindi and unknown text", () => {
   assert.equal(G.classify("Pipeline leaking").service, "leak");
   assert.equal(G.classify("हैंडपंप खराब है").service, "handpump");
+  assert.equal(G.classify("Extra charge on connection bill, but no water supply").service, "billing");
+  assert.equal(G.classify("पानी की कमी और अनियमित आपूर्ति").service, "supply");
+  assert.equal(G.classify("Unsafe water smells terrible").service, "quality");
   assert.equal(G.classify("hello").service, "other");
 });
 test("jaccard edge cases", () => {
@@ -44,14 +47,14 @@ test("analysis finds the planted hotspots", () => {
   assert.ok(cl.some((c) => c.district === "Indore" && c.service === "leak"));
   assert.ok(cl.some((c) => c.district === "Gwalior" && c.service === "supply" && c.alert));
 });
-test("classifier macro-F1 on sample data is high but not perfect", () => {
+test("classifier macro-F1 meets the target on generated sample data", () => {
   const cs = G.generate(181);
   cs.forEach((c) => (c.p = G.classify(c.text).service));
   const f = G.macroF1(
     cs.map((c) => c.truth),
     cs.map((c) => c.p),
   );
-  assert.ok(f > 0.85 && f < 1);
+  assert.ok(f >= 0.99);
 });
 test("CSV export guards formulas and quotes", () => {
   assert.equal(G.csvCell("=1+1"), "'=1+1");
@@ -64,7 +67,9 @@ test("config is frozen and thresholds are sane", () => {
   assert.ok(G.CONFIG.nearDuplicate > 0 && G.CONFIG.nearDuplicate < 1);
 });
 test("every taxonomy entry has keywords, cause, action and a positive service standard", () => {
-  for (const d of Object.values(G.TAX)) assert.ok(d.kw.length && d.cause && d.act && d.sla > 0);
+  for (const d of Object.values(G.TAX)) {
+    assert.ok(d.kw.length && d.cause && d.act && d.labelHi && d.causeHi && d.actHi && d.sla > 0);
+  }
 });
 test("clusters report service-standard breaches within bounds", () => {
   const cl = G.analyse(G.generate());
@@ -80,6 +85,31 @@ test("near-duplicate phrasing is detected as a repeat", () => {
   const a = G.tokens("Handpump not working in Zone B, still not repaired");
   const b = G.tokens("Handpump not working in Zone B, still not repaired again");
   assert.ok(G.jaccard(a, b) >= G.CONFIG.nearDuplicate);
+});
+test("repeat grouping flags only complaints that match an earlier complaint", () => {
+  const texts = [
+    "Handpump broken near school in north sector",
+    "Handpump broken near school in north sector",
+    "Handpump pressure valve oscillates beyond eastern canal",
+    "Handpump casing debris creates unusual noise at western site",
+    "Handpump handle detached beside community garden",
+    "Handpump platform cracked behind local clinic",
+  ];
+  const complaints = texts.map((text, week) => ({
+    id: `G${week}`,
+    week,
+    district: "Bhopal",
+    zone: "Zone A",
+    truth: "handpump",
+    text,
+    reopened: week < 2,
+    days: 3,
+  }));
+  const [cluster] = G.analyse(complaints);
+  assert.ok(cluster);
+  assert.equal(cluster.repeats, 1);
+  assert.equal(cluster.list[0].repeat, false);
+  assert.equal(cluster.list[1].repeat, true);
 });
 
 test("sanitize strips bidi overrides and control characters and caps length", () => {
