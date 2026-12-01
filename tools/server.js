@@ -18,8 +18,6 @@ const CONTENT_TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
 };
-const HIGH_URGENCY_TERMS =
-  /\b(emergency|urgent|danger|ill|sick|poison(?:ed)?|contaminated|unsafe)\b|आपात|तत्काल|खतरनाक|बीमार|जहरीला|दूषित/i;
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -60,37 +58,10 @@ function readJsonBody(req) {
   });
 }
 
-function analyseComplaint(text) {
-  const { service } = GRIE.classify(text);
-  const details = GRIE.TAX[service];
-  const hindi = /[\u0900-\u097F]/.test(text);
-  const likelyCause = details
-    ? hindi
-      ? details.causeHi
-      : details.cause
-    : hindi
-      ? "यह शिकायत उपलब्ध सेवा-श्रेणी के शब्दों से मेल नहीं खाती, इसलिए कारण का अनुमान नहीं लगाया जा सकता।"
-      : "The complaint does not match a known service category, so its cause cannot be estimated from the available keywords.";
-  const suggestedAction = details
-    ? hindi
-      ? details.actHi
-      : details.act
-    : hindi
-      ? "अधिकारी शिकायत की समीक्षा करें, सेवा-श्रेणी की पुष्टि करें और आगे की कार्रवाई तय करें।"
-      : "Have an officer review the complaint, confirm the service category and determine next steps.";
-  return {
-    service,
-    summary: text.slice(0, 500),
-    likely_cause: likelyCause,
-    suggested_action: suggestedAction,
-    urgency: HIGH_URGENCY_TERMS.test(text) ? "high" : details ? "medium" : "low",
-  };
-}
-
 function addSecurityHeaders(res) {
   res.setHeader(
     "Content-Security-Policy",
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   );
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
@@ -147,7 +118,7 @@ function createServer({ root = ROOT, rateLimitMax = 5 } = {}) {
         }
         const text = GRIE.redact(body.text).trim();
         if (!text) throw new HttpError(400, "Complaint text is required.");
-        const analysis = analyseComplaint(text);
+        const analysis = GRIE.analyseComplaint(text);
         return sendJson(res, 200, { analysis });
       } catch (error) {
         const status = error instanceof HttpError ? error.status : 500;

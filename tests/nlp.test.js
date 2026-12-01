@@ -22,6 +22,19 @@ test("classifies English, Hindi and unknown text", () => {
   assert.equal(G.classify("Unsafe water smells terrible").service, "quality");
   assert.equal(G.classify("hello").service, "other");
 });
+test("complaint analysis runs locally, redacts input and returns localized guidance", () => {
+  const hindi = G.analyseComplaint("हैंडपंप खराब है, संपर्क 9876543210");
+  assert.equal(hindi.service, "handpump");
+  assert.equal(hindi.language, "hi");
+  assert.match(hindi.summary, /\[PHONE\]/);
+  assert.match(hindi.likely_cause, /संभावित कारण/);
+
+  const english = G.analyseComplaint("Unsafe water makes residents sick");
+  assert.equal(english.service, "quality");
+  assert.equal(english.language, "en");
+  assert.equal(english.urgency, "high");
+  assert.throws(() => G.analyseComplaint("  "), /Complaint text is required/);
+});
 test("jaccard edge cases", () => {
   assert.equal(G.jaccard(["a", "b"], ["a", "b"]), 1);
   assert.equal(G.jaccard(["a"], ["b"]), 0);

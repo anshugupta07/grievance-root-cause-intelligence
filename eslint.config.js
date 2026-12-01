@@ -7,7 +7,6 @@ const browser = {
   setTimeout: "readonly",
   globalThis: "readonly",
   GRIE: "readonly",
-  fetch: "readonly",
 };
 module.exports = [
   {

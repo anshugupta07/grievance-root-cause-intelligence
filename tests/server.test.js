@@ -72,6 +72,7 @@ test("static server does not expose dotfiles such as the local env file", async 
       const home = await fetch(base);
       assert.equal(home.status, 200);
       assert.match(home.headers.get("content-security-policy"), /frame-ancestors 'none'/);
+      assert.match(home.headers.get("content-security-policy"), /connect-src 'none'/);
       assert.equal(home.headers.get("x-content-type-options"), "nosniff");
       assert.equal(home.headers.get("x-frame-options"), "DENY");
       assert.equal(home.headers.get("cross-origin-opener-policy"), "same-origin");

@@ -2,6 +2,8 @@
 /**
  * @file Pure grievance analytics. No DOM access, so it runs in browsers (as `GRIE`) and in Node.
  * @typedef {{service: string, hits: string[]}} Prediction
+ * @typedef {{service: string, summary: string, language: "hi"|"en", likely_cause: string,
+ *   suggested_action: string, urgency: "low"|"medium"|"high"}} ComplaintAnalysis
  * @typedef {{id: string, week: number, district: string, zone: string, truth: string, text: string,
  *   reopened: boolean, days: number, tok?: string[], pred?: Prediction, repeat?: boolean}} Complaint
  * @typedef {{key: string, district: string, zone: string, service: string, list: Complaint[], series: number[],
@@ -35,6 +37,8 @@
     [/(?:\+91[\s-]?)?\b[6-9]\d{9}\b/g, "[PHONE]"],
   ]);
   const DEVANAGARI_DIGITS = "०१२३४५६७८९";
+  const HIGH_URGENCY_TERMS =
+    /\b(emergency|urgent|danger|ill|sick|poison(?:ed)?|contaminated|unsafe)\b|आपात|तत्काल|खतरनाक|बीमार|जहरीला|दूषित/i;
 
   /**
    * Service taxonomy. `sla` is an illustrative service standard in days (replace with the department's rules).
@@ -193,6 +197,42 @@
     }
     return { service: best.service, hits: best.hits };
   };
+
+  /**
+   * Analyze redacted complaint text locally; no network service is required.
+   * @param {unknown} rawText
+   * @returns {ComplaintAnalysis}
+   */
+  function analyseComplaint(rawText) {
+    const text = redact(rawText).trim();
+    if (!text) throw new TypeError("Complaint text is required.");
+    const service = classify(text).service;
+    const details = TAX[service];
+    const language = /[\u0900-\u097F]/.test(text) ? "hi" : "en";
+    const hindi = language === "hi";
+    const likelyCause = details
+      ? hindi
+        ? details.causeHi
+        : details.cause
+      : hindi
+        ? "यह शिकायत उपलब्ध सेवा-श्रेणी के शब्दों से मेल नहीं खाती, इसलिए कारण का अनुमान नहीं लगाया जा सकता।"
+        : "The complaint does not match a known service category, so its cause cannot be estimated from the available keywords.";
+    const suggestedAction = details
+      ? hindi
+        ? details.actHi
+        : details.act
+      : hindi
+        ? "अधिकारी शिकायत की समीक्षा करें, सेवा-श्रेणी की पुष्टि करें और आगे की कार्रवाई तय करें।"
+        : "Have an officer review the complaint, confirm the service category and determine next steps.";
+    return {
+      service,
+      summary: text.slice(0, 500),
+      language,
+      likely_cause: likelyCause,
+      suggested_action: suggestedAction,
+      urgency: HIGH_URGENCY_TERMS.test(text) ? "high" : details ? "medium" : "low",
+    };
+  }
 
   /**
    * Macro-averaged F1 across the classes present in `truth`.
@@ -389,6 +429,7 @@
     tokens,
     jaccard,
     classify,
+    analyseComplaint,
     macroF1,
     isSpike,
     generate,

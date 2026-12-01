@@ -14,6 +14,7 @@
     isSpike,
     generate,
     analyse,
+    analyseComplaint,
     toCsv,
     sanitize,
     sanitizeFeedback,
@@ -454,7 +455,7 @@
   }
 
   function renderComplaintAnalysis(analysis) {
-    const hindi = langOf(analysis.summary) === "hi";
+    const hindi = analysis.language === "hi";
     const details = TAX[analysis.service];
     const labels = hindi
       ? {
@@ -491,14 +492,14 @@
     );
   }
 
-  async function submitComplaint(event) {
+  function submitComplaint(event) {
     event.preventDefault();
     const input = /** @type {HTMLTextAreaElement} */ ($("#complaint-text"));
     const text = redact(input.value);
     const status = $("#complaint-status");
     const button = /** @type {HTMLButtonElement} */ ($("#complaint-submit"));
     if (!text.trim()) {
-      status.textContent = "Enter complaint text before requesting analysis.";
+      status.textContent = "Enter complaint text before analysis.";
       input.focus();
       return;
     }
@@ -506,26 +507,10 @@
     $("#complaint-result").replaceChildren();
     status.textContent = "Analyzing redacted text with built-in rules…";
     try {
-      let response;
-      try {
-        response = await fetch("/api/complaints/analyze", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text }),
-        });
-      } catch {
-        throw new Error("Could not reach the analysis server. Start the site with npm start and try again.");
-      }
-      let data;
-      try {
-        data = await response.json();
-      } catch {
-        throw new Error("The analysis server returned an unreadable response.");
-      }
-      if (!response.ok) throw new Error(data.error || "Complaint analysis failed.");
-      renderComplaintAnalysis(data.analysis);
+      const analysis = analyseComplaint(text);
+      renderComplaintAnalysis(analysis);
       status.textContent =
-        langOf(text) === "hi"
+        analysis.language === "hi"
           ? "स्थानीय शब्द-आधारित विश्लेषण पूरा हुआ। इसे सहेजा नहीं गया है; अधिकारी इन सुझावों की समीक्षा करें।"
           : "Local keyword-based analysis complete. It was not saved; an officer must review these suggestions.";
     } catch (error) {
